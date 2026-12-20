@@ -1,94 +1,90 @@
 name: Build Android APK
 
 on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
-      - master
+push:
+branches: [main, master]
+workflow_dispatch:
+
+permissions:
+contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+build:
+runs-on: ubuntu-22.04
+timeout-minutes: 30
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+steps:
+  - name: Checkout project
+    uses: actions/checkout@v4
 
-      - name: Install Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+  - name: Install Java
+    uses: actions/setup-java@v4
+    with:
+      distribution: temurin
+      java-version: '17'
 
-      - name: Install Android command line tools
-        run: |
-          mkdir -p "$ANDROID_HOME/cmdline-tools"
-          cd /tmp
-          curl -fLo tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-          unzip -q tools.zip
-          mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
-          mv cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
-          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+  - name: Install Android SDK
+    uses: android-actions/setup-android@v3
 
-      - name: Install Android components
-        run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+  - name: Install Android SDK packages
+    run: |
+      yes | sdkmanager --licenses
+      sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Install Godot
-        run: |
-          cd /tmp
-          wget https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip
-          unzip Godot_v4.4.1-stable_linux.x86_64.zip
-          chmod +x Godot_v4.4.1-stable_linux.x86_64
-          sudo mv Godot_v4.4.1-stable_linux.x86_64 /usr/local/bin/godot
+  - name: Install Godot 4.4.1
+    run: |
+      mkdir -p "$HOME/.local/share/godot/export_templates/4.4.1.stable"
+      curl -L --fail \
+        "https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip" \
+        -o godot.zip
+      unzip -o godot.zip -d godot-bin
+      sudo install godot-bin/Godot_v4.4.1-stable_linux.x86_64 /usr/local/bin/godot
+      godot --version
 
-      - name: Install export templates
-        run: |
-          cd /tmp
-          wget https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz
-          mkdir -p ~/.local/share/godot/export_templates/4.4.1.stable
-          unzip -o Godot_v4.4.1-stable_export_templates.tpz -d /tmp/godot_templates
-          cp /tmp/godot_templates/templates/* ~/.local/share/godot/export_templates/4.4.1.stable/
+  - name: Install Godot export templates
+    run: |
+      curl -L --fail \
+        "https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_export_templates.tpz" \
+        -o templates.tpz
+      mkdir -p templates-unpacked
+      unzip -o templates.tpz -d templates-unpacked
+      cp -a templates-unpacked/templates/. "$HOME/.local/share/godot/export_templates/4.4.1.stable/"
 
-      - name: Configure Android signing
-        run: |
-          mkdir -p ~/.android
-          keytool -genkeypair -v \
-            -keystore ~/.android/debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+  - name: Configure Android signing and Godot
+    run: |
+      mkdir -p "$HOME/.config/godot"
+      keytool -genkeypair -v \
+        -keystore "$HOME/debug.keystore" \
+        -storepass android \
+        -alias androiddebugkey \
+        -keypass android \
+        -keyalg RSA \
+        -keysize 2048 \
+        -validity 10000 \
+        -dname "CN=Android Debug,O=Android,C=US"
+      cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
+      [gd_resource type="EditorSettings" format=3]
 
-          mkdir -p ~/.config/godot
-          cat > ~/.config/godot/editor_settings-4.tres <<EOF
-          [gd_resource type="EditorSettings" format=3]
-          [resource]
-          export/android/android_sdk_path = "$ANDROID_HOME"
-          export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/debug_keystore = "$HOME/.android/debug.keystore"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_password = "android"
-          EOF
+      [resource]
+      export/android/java_sdk_path = "$JAVA_HOME"
+      export/android/android_sdk_path = "$ANDROID_HOME"
+      export/android/debug_keystore = "$HOME/debug.keystore"
+      export/android/debug_keystore_user = "androiddebugkey"
+      export/android/debug_keystore_password = "android"
+      EOF
 
-      - name: Import project
-        run: godot --headless --editor --path . --quit
+  - name: Import project
+    run: godot --headless --editor --path . --quit
 
-      - name: Build APK
-        run: |
-          mkdir -p build
-          godot --headless --path . --export-debug "Android" build/SpaceExplorer2D.apk
+  - name: Build APK
+    run: |
+      mkdir -p build
+      godot --headless --path . --export-debug "Android" build/SpaceExplorer2D.apk
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: SpaceExplorer2D-APK
-          path: build/SpaceExplorer2D.apk
+  - name: Upload APK
+    uses: actions/upload-artifact@v4
+    with:
+      name: SpaceExplorer2D-APK
+      path: build/SpaceExplorer2D.apk
+      if-no-files-found: error
+      retention-days: 7
